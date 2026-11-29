@@ -324,122 +324,79 @@ export default {
     } catch (e) {}
   },
 
-  // ==================== HYBRID SEQUENTIAL SYNC (DIRECT HP + CLOUD FALLBACK) ====================
+  // ==================== CLOUD-FIRST SEQUENTIAL SYNC (INSTANT DELETE, ZERO IP BLACKHOLE!) ====================
   startSync() {
     if (this.syncing) return
     this.buzz('short')
     this.syncing = true
-    this.showBanner('Menghubungi HP...', 0)
-
-    if (this.activeLocalIp) {
-      this.fetchDirectManifest(this.activeLocalIp, true)
-    } else {
-      this.fetchCloudManifest()
-    }
-  },
-
-  fetchDirectManifest(ip, fallbackToCloud) {
-    const self = this
-    const url = 'http://' + ip + ':' + this.localPort + '/manifest'
-    fetch.fetch({
-      url: url,
-      method: 'GET',
-      responseType: 'text',
-      success: function(res) {
-        if (res && res.code >= 200 && res.code < 300) {
-          const manifest = parseJsonSafe(res.data)
-          if (manifest && manifest.items) {
-            self.activeLocalIp = ip
-            self.reconcileManifest(manifest, true)
-            return
-          }
-        }
-        if (fallbackToCloud) {
-          self.activeLocalIp = ''
-          self.fetchCloudManifest()
-        } else {
-          self.finishSyncError('Gagal baca HP')
-        }
-      },
-      fail: function() {
-        if (fallbackToCloud) {
-          self.activeLocalIp = ''
-          self.fetchCloudManifest()
-        } else {
-          self.finishSyncError('HP tidak merespons')
-        }
-      }
-    })
+    this.showBanner('Menyinkronkan...', 0)
+    this.fetchCloudManifest()
   },
 
   fetchCloudManifest() {
     const self = this
-    this.showBanner('Mencari HP / Cloud...', 0)
     fetch.fetch({
       url: RELAY_URL,
       method: 'GET',
+      header: { 'Cache-Control': 'no-cache' },
       responseType: 'text',
       success: function(res) {
         if (res && res.code >= 200 && res.code < 300) {
           const manifest = parseJsonSafe(res.data)
-          if (manifest && manifest.items) {
+          if (manifest && Array.isArray(manifest.items)) {
             if (manifest.port) self.localPort = Number(manifest.port)
-            // Try upgrading to Direct HP IP first (faster image transfers & zero DNS!)
-            if (manifest.ips && manifest.ips.length > 0) {
-              self.probeLocalIps(manifest.ips, 0, manifest)
-            } else {
-              self.reconcileManifest(manifest, false)
-            }
+            if (manifest.ips && manifest.ips.length > 0) self.activeLocalIp = String(manifest.ips[0])
+            // Apply immediately (deletions & empty list take <0.5s with ZERO local IP hang!)
+            self.reconcileManifest(manifest, false)
             return
           }
-          self.finishSyncError('Vault HP masih kosong')
+          self.reconcileManifest({ items: [] }, false)
+        } else if (self.activeLocalIp) {
+          self.fetchDirectManifest(self.activeLocalIp)
         } else {
           self.finishSyncError('Cloud HTTP ' + (res ? res.code : '?'))
         }
       },
       fail: function(err, code) {
-        self.finishSyncError('Offline (' + code + ') · Cek Notify')
+        if (self.activeLocalIp) {
+          self.fetchDirectManifest(self.activeLocalIp)
+        } else {
+          self.finishSyncError('Offline (' + code + ') · Cek BT/Internet')
+        }
       }
     })
   },
 
-  probeLocalIps(ips, idx, cloudManifest) {
-    if (idx >= ips.length) {
-      // None of the local IPs responded; cleanly use cloud manifest + cloudUrls!
-      this.reconcileManifest(cloudManifest, false)
-      return
-    }
+  fetchDirectManifest(ip) {
     const self = this
-    const ip = String(ips[idx])
+    this.showBanner('Mencoba HP lokal...', 0)
     fetch.fetch({
-      url: 'http://' + ip + ':' + this.localPort + '/manifest',
+      url: 'http://' + ip + ':' + this.localPort + '/manifest?t=' + Date.now(),
       method: 'GET',
       responseType: 'text',
       success: function(res) {
         if (res && res.code >= 200 && res.code < 300) {
-          const directM = parseJsonSafe(res.data)
-          if (directM && directM.items) {
-            self.activeLocalIp = ip
-            self.reconcileManifest(directM, true)
+          const manifest = parseJsonSafe(res.data)
+          if (manifest && Array.isArray(manifest.items)) {
+            self.reconcileManifest(manifest, true)
             return
           }
         }
-        self.probeLocalIps(ips, idx + 1, cloudManifest)
+        self.finishSyncError('Gagal sinkron dari HP')
       },
-      fail: function() {
-        self.probeLocalIps(ips, idx + 1, cloudManifest)
+      fail: function(err, code) {
+        self.finishSyncError('Offline (' + code + ') · Buka WatchVault HP')
       }
     })
   },
 
-  reconcileManifest(manifest, isDirect) {
-    const remoteItems = manifest.items || []
+  reconcileManifest(manifest, preferDirect) {
+    const remoteItems = (manifest && Array.isArray(manifest.items)) ? manifest.items : []
     const localMap = {}
     for (let i = 0; i < this.items.length; i++) {
       localMap[this.items[i].id] = this.items[i]
     }
 
-    // Build set of remote IDs to know which local files to delete
     const remoteIds = {}
     for (let i = 0; i < remoteItems.length; i++) {
       if (remoteItems[i] && remoteItems[i].id) {
@@ -455,7 +412,6 @@ export default {
       }
     }
 
-    // Prepare final ordered list & download queue (strictly sequential!)
     const finalList = []
     const dlQueue = []
     for (let i = 0; i < remoteItems.length; i++) {
@@ -475,46 +431,54 @@ export default {
       }
       finalList.push(entry)
       if (!entry.localUri) {
-        // If rev changed, delete old version file cleanly
         if (existing && existing.localUri) {
           this.deleteLocalFileSafe(existing.localUri)
         }
-        const imgUrl = isDirect
+        const cloudUrl = String(r.cloudUrl || '')
+        const localUrl = this.activeLocalIp
           ? ('http://' + this.activeLocalIp + ':' + this.localPort + '/img/' + id + '.jpg?rev=' + rev)
-          : String(r.cloudUrl || '')
-        if (imgUrl) {
-          dlQueue.push({ entry: entry, url: imgUrl })
+          : ''
+        const primaryUrl = preferDirect ? (localUrl || cloudUrl) : (cloudUrl || localUrl)
+        const fallbackUrl = preferDirect ? cloudUrl : localUrl
+        if (primaryUrl) {
+          dlQueue.push({ entry: entry, url: primaryUrl, fallbackUrl: fallbackUrl })
         }
       }
     }
 
     if (dlQueue.length === 0) {
       this.items = finalList
+      this.curIndex = 0
+      if (finalList.length === 0) {
+        this.mode = 'view'
+      }
       this.saveLocalVault()
       this.updateCurrentView()
       this.syncing = false
       this.buzz('short')
-      const via = isDirect ? 'Direct HP' : 'Cloud'
-      this.showBanner('Tersinkron (' + finalList.length + ' foto · ' + via + ')', 3500)
+      const via = preferDirect ? 'Direct HP' : 'Cloud'
+      this.showBanner(finalList.length === 0
+        ? ('Kosong · 0 foto (' + via + ')')
+        : ('Tersinkron (' + finalList.length + ' foto · ' + via + ')'), 3500)
       return
     }
 
-    this.downloadNextInQueue(dlQueue, 0, finalList, isDirect)
+    this.downloadNextInQueue(dlQueue, 0, finalList, preferDirect)
   },
 
-  downloadNextInQueue(queue, idx, finalList, isDirect) {
+  downloadNextInQueue(queue, idx, finalList, preferDirect) {
     if (idx >= queue.length) {
-      // Filter out any item whose download failed completely
       const valid = []
       for (let i = 0; i < finalList.length; i++) {
         if (finalList[i].localUri) valid.push(finalList[i])
       }
       this.items = valid
+      if (valid.length === 0) this.mode = 'view'
       this.saveLocalVault()
       this.updateCurrentView()
       this.syncing = false
       this.buzz('long')
-      const via = isDirect ? 'Direct HP' : 'Cloud'
+      const via = preferDirect ? 'Direct HP' : 'Cloud'
       this.showBanner('Selesai! ' + valid.length + ' foto offline (' + via + ')', 4000)
       return
     }
@@ -524,39 +488,55 @@ export default {
     this.showBanner('Unduh ' + (idx + 1) + '/' + queue.length + ': ' + job.entry.title, 0)
     const fname = 'wv_' + job.entry.id + '_' + job.entry.rev + '.jpg'
 
-    try {
-      request.download({
-        url: job.url,
-        filename: fname,
-        success: function(dlRes) {
-          if (dlRes && dlRes.token) {
-            request.onDownloadComplete({
-              token: dlRes.token,
-              success: function(done) {
-                if (done && done.uri) {
-                  self.persistDownloadedFile(done.uri, fname, function(finalUri) {
-                    job.entry.localUri = finalUri
-                    self.downloadNextInQueue(queue, idx + 1, finalList, isDirect)
-                  })
-                } else {
-                  self.downloadNextInQueue(queue, idx + 1, finalList, isDirect)
+    const tryDownload = function(dlUrl, canFallback) {
+      try {
+        request.download({
+          url: dlUrl,
+          filename: fname,
+          success: function(dlRes) {
+            if (dlRes && dlRes.token) {
+              request.onDownloadComplete({
+                token: dlRes.token,
+                success: function(done) {
+                  if (done && done.uri) {
+                    self.persistDownloadedFile(done.uri, fname, function(finalUri) {
+                      job.entry.localUri = finalUri
+                      self.downloadNextInQueue(queue, idx + 1, finalList, preferDirect)
+                    })
+                  } else if (canFallback && job.fallbackUrl && job.fallbackUrl !== dlUrl) {
+                    tryDownload(job.fallbackUrl, false)
+                  } else {
+                    self.downloadNextInQueue(queue, idx + 1, finalList, preferDirect)
+                  }
+                },
+                fail: function() {
+                  if (canFallback && job.fallbackUrl && job.fallbackUrl !== dlUrl) {
+                    tryDownload(job.fallbackUrl, false)
+                  } else {
+                    self.downloadNextInQueue(queue, idx + 1, finalList, preferDirect)
+                  }
                 }
-              },
-              fail: function() {
-                self.downloadNextInQueue(queue, idx + 1, finalList, isDirect)
-              }
-            })
-          } else {
-            self.downloadNextInQueue(queue, idx + 1, finalList, isDirect)
+              })
+            } else if (canFallback && job.fallbackUrl && job.fallbackUrl !== dlUrl) {
+              tryDownload(job.fallbackUrl, false)
+            } else {
+              self.downloadNextInQueue(queue, idx + 1, finalList, preferDirect)
+            }
+          },
+          fail: function() {
+            if (canFallback && job.fallbackUrl && job.fallbackUrl !== dlUrl) {
+              tryDownload(job.fallbackUrl, false)
+            } else {
+              self.downloadNextInQueue(queue, idx + 1, finalList, preferDirect)
+            }
           }
-        },
-        fail: function() {
-          self.downloadNextInQueue(queue, idx + 1, finalList, isDirect)
-        }
-      })
-    } catch (e) {
-      this.downloadNextInQueue(queue, idx + 1, finalList, isDirect)
+        })
+      } catch (e) {
+        self.downloadNextInQueue(queue, idx + 1, finalList, preferDirect)
+      }
     }
+
+    tryDownload(job.url, true)
   },
 
   // Move downloaded image to internal://files/ so it survives reboot & cache cleanup permanently!
