@@ -1,0 +1,1014 @@
+<template>
+  <div class="root">
+    <!-- ==================== MODE 1: MAX-BRIGHT FULLSCREEN QR / PHOTO SCAN ==================== -->
+    <div class="{{ curIsQr ? 'scan-qr' : 'scan-photo' }}" if="{{ mode === 'scan' }}" onclick="exitScanMode">
+      <image class="scan-img" src="{{ curImgSrc }}"></image>
+      <text class="{{ curIsQr ? 'scan-hint-dark' : 'scan-hint-light' }}">{{ curTitle }} · Tap kembali</text>
+    </div>
+
+    <!-- ==================== MODE 2: LIST / MENU DAFTAR ==================== -->
+    <div class="list-view" if="{{ mode === 'list' }}">
+      <div class="list-header">
+        <text class="list-title">WATCHVAULT ({{ items.length }})</text>
+        <text class="list-sub">{{ syncStatus }}</text>
+      </div>
+
+      <list class="item-list" if="{{ items.length > 0 }}">
+        <list-item type="card" class="list-row-wrap" for="{{ (idx, it) in items }}">
+          <div class="list-card" onclick="openIndex(idx)">
+            <div class="cat-dot" style="background-color: {{ it.catColor }};"></div>
+            <div class="list-text-col">
+              <text class="list-item-title">{{ it.title }}</text>
+              <text class="list-item-meta">#{{ idx + 1 }} · {{ it.category }} · Offline ✓</text>
+            </div>
+            <text class="list-arrow">›</text>
+          </div>
+        </list-item>
+      </list>
+
+      <div class="empty-box" if="{{ items.length === 0 }}">
+        <text class="empty-sub">Belum ada foto tersimpan di jam</text>
+      </div>
+
+      <div class="list-foot">
+        <div class="btn-sync-wide" onclick="startSync">
+          <text class="btn-sync-txt">{{ syncing ? 'SYNC...' : 'SYNC HP' }}</text>
+        </div>
+        <div class="btn-back" if="{{ items.length > 0 }}" onclick="backToView">
+          <text class="btn-back-txt">KEMBALI</text>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== MODE 3: NORMAL VIEWER / EMPTY HOME ==================== -->
+    <div class="view" if="{{ mode === 'view' }}">
+      <!-- When Vault has items -->
+      <div class="view-inner" if="{{ items.length > 0 }}">
+        <!-- Top Pill: Category + Title + Counter -->
+        <div class="top-pill" onclick="openList">
+          <div class="top-dot" style="background-color: {{ curCatColor }};"></div>
+          <text class="top-title">{{ curTitle }}</text>
+          <text class="top-count">{{ curIndex + 1 }}/{{ items.length }}</text>
+        </div>
+
+        <!-- Center Crisp 300x300 QR / Photo Card (100% inside 466px circle!) -->
+        <div class="{{ curIsQr ? 'card-qr' : 'card-photo' }}" onclick="enterScanMode">
+          <image class="{{ curIsQr ? 'img-qr' : 'img-photo' }}" src="{{ curImgSrc }}" if="{{ curImgSrc }}"></image>
+          <text class="card-missing" if="{{ !curImgSrc }}">Memuat...</text>
+        </div>
+
+        <!-- Sync banner overlay if currently syncing -->
+        <text class="sync-mini" if="{{ syncing || syncBanner }}">{{ syncStatus }}</text>
+
+        <!-- Bottom Controls: PREV | DAFTAR | SYNC | NEXT -->
+        <div class="ctrl-row">
+          <div class="ctrl-nav" onclick="prevItem">
+            <text class="ctrl-nav-txt">◀</text>
+          </div>
+          <div class="ctrl-mid" onclick="openList">
+            <text class="ctrl-mid-txt">LIST</text>
+          </div>
+          <div class="{{ syncing ? 'ctrl-syncing' : 'ctrl-sync' }}" onclick="startSync">
+            <text class="ctrl-sync-txt">{{ syncing ? '...' : 'SYNC' }}</text>
+          </div>
+          <div class="ctrl-nav" onclick="nextItem">
+            <text class="ctrl-nav-txt">▶</text>
+          </div>
+        </div>
+      </div>
+
+      <!-- Empty Vault Onboarding Screen -->
+      <div class="empty-screen" if="{{ items.length === 0 }}">
+        <image class="empty-logo" src="/common/logo.png"></image>
+        <text class="empty-title">WatchVault</text>
+        <text class="empty-desc">Upload QRIS, Tiket, atau Foto di aplikasi WatchVault HP lalu tekan SYNC.</text>
+        <text class="empty-status">{{ syncStatus }}</text>
+        <div class="btn-first-sync" onclick="startSync">
+          <text class="btn-first-sync-txt">{{ syncing ? 'MENSINKRON...' : 'SYNC DARI HP' }}</text>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script>
+import fetch from '@system.fetch'
+import request from '@system.request'
+import storage from '@system.storage'
+import file from '@system.file'
+import vibrator from '@system.vibrator'
+import brightness from '@system.brightness'
+import { RELAY_URL, LOCAL_PORT } from '../../config'
+
+const STORAGE_KEY = 'watchvault_meta_v1'
+
+function getCatColor(cat) {
+  if (cat === 'QRIS') return '#34d399'
+  if (cat === 'TIKET') return '#fbbf24'
+  return '#38bdf8'
+}
+
+function parseJsonSafe(raw) {
+  if (!raw) return null
+  if (typeof raw === 'object') return raw
+  const s = String(raw).trim()
+  if (!s) return null
+  try {
+    return JSON.parse(s)
+  } catch (e) {
+    return null
+  }
+}
+
+export default {
+  private: {
+    mode: 'view', // 'view' | 'scan' | 'list'
+    items: [],    // [{ id, title, category, isQr, rev, localUri, catColor }]
+    curIndex: 0,
+    curTitle: '',
+    curImgSrc: '',
+    curIsQr: true,
+    curCatColor: '#34d399',
+    activeLocalIp: '',
+    localPort: LOCAL_PORT || 18766,
+    syncing: false,
+    syncStatus: 'Siap offline · Tap gambar utk mode scan',
+    syncBanner: false,
+    bannerTimer: null,
+    savedBrightness: -1
+  },
+
+  onInit() {
+    this.loadLocalVault()
+  },
+
+  onHide() {
+    if (this.mode === 'scan') {
+      this.restoreBrightness()
+    }
+  },
+
+  onDestroy() {
+    if (this.bannerTimer) {
+      clearTimeout(this.bannerTimer)
+      this.bannerTimer = null
+    }
+    this.restoreBrightness()
+  },
+
+  buzz(m) {
+    try {
+      vibrator.vibrate({ mode: m || 'short' })
+    } catch (e) {}
+  },
+
+  showBanner(msg, keepMs) {
+    this.syncStatus = msg
+    this.syncBanner = true
+    if (this.bannerTimer) {
+      clearTimeout(this.bannerTimer)
+      this.bannerTimer = null
+    }
+    if (keepMs && keepMs > 0) {
+      const self = this
+      this.bannerTimer = setTimeout(function() {
+        self.syncBanner = false
+        self.bannerTimer = null
+      }, keepMs)
+    }
+  },
+
+  loadLocalVault() {
+    const self = this
+    try {
+      storage.get({
+        key: STORAGE_KEY,
+        success: function(val) {
+          const obj = parseJsonSafe(val)
+          if (obj && obj.items && obj.items.length > 0) {
+            const loaded = []
+            for (let i = 0; i < obj.items.length; i++) {
+              const it = obj.items[i]
+              if (it && it.id && it.localUri) {
+                loaded.push({
+                  id: String(it.id),
+                  title: String(it.title || 'QR / Foto'),
+                  category: String(it.category || 'QRIS'),
+                  isQr: it.isQr !== false,
+                  rev: Number(it.rev || 1),
+                  localUri: String(it.localUri),
+                  catColor: getCatColor(it.category)
+                })
+              }
+            }
+            self.items = loaded
+            if (obj.localIp) self.activeLocalIp = String(obj.localIp)
+            if (obj.localPort) self.localPort = Number(obj.localPort)
+            self.curIndex = 0
+            self.updateCurrentView()
+            self.syncStatus = loaded.length + ' item tersimpan offline'
+          } else {
+            self.items = []
+            self.syncStatus = 'Siap sinkron dari HP'
+          }
+        },
+        fail: function() {
+          self.items = []
+        }
+      })
+    } catch (e) {}
+  },
+
+  saveLocalVault() {
+    const payload = JSON.stringify({
+      localIp: this.activeLocalIp,
+      localPort: this.localPort,
+      items: this.items
+    })
+    try {
+      storage.set({
+        key: STORAGE_KEY,
+        value: payload
+      })
+    } catch (e) {}
+  },
+
+  updateCurrentView() {
+    if (!this.items || this.items.length === 0) {
+      this.curIndex = 0
+      this.curTitle = ''
+      this.curImgSrc = ''
+      this.curIsQr = true
+      this.curCatColor = '#34d399'
+      return
+    }
+    if (this.curIndex < 0) this.curIndex = this.items.length - 1
+    if (this.curIndex >= this.items.length) this.curIndex = 0
+    const cur = this.items[this.curIndex]
+    this.curTitle = cur.title
+    this.curImgSrc = cur.localUri
+    this.curIsQr = !!cur.isQr
+    this.curCatColor = cur.catColor || getCatColor(cur.category)
+  },
+
+  prevItem() {
+    if (this.items.length <= 1) return
+    this.buzz('short')
+    this.curIndex = (this.curIndex - 1 + this.items.length) % this.items.length
+    this.updateCurrentView()
+  },
+
+  nextItem() {
+    if (this.items.length <= 1) return
+    this.buzz('short')
+    this.curIndex = (this.curIndex + 1) % this.items.length
+    this.updateCurrentView()
+  },
+
+  openList() {
+    this.buzz('short')
+    this.mode = 'list'
+  },
+
+  backToView() {
+    this.buzz('short')
+    this.mode = 'view'
+  },
+
+  openIndex(idx) {
+    this.buzz('short')
+    this.curIndex = idx
+    this.updateCurrentView()
+    this.mode = 'view'
+  },
+
+  enterScanMode() {
+    if (!this.curImgSrc) return
+    this.buzz('short')
+    this.mode = 'scan'
+    const self = this
+    try {
+      brightness.getValue({
+        success: function(res) {
+          if (res && typeof res.value === 'number') {
+            self.savedBrightness = res.value
+          }
+          try {
+            brightness.setValue({ value: 255 })
+            brightness.setKeepScreenOn({ keepScreenOn: true })
+          } catch (e) {}
+        },
+        fail: function() {
+          try {
+            brightness.setValue({ value: 255 })
+            brightness.setKeepScreenOn({ keepScreenOn: true })
+          } catch (e) {}
+        }
+      })
+    } catch (e) {}
+  },
+
+  exitScanMode() {
+    this.buzz('short')
+    this.mode = 'view'
+    this.restoreBrightness()
+  },
+
+  restoreBrightness() {
+    try {
+      brightness.setKeepScreenOn({ keepScreenOn: false })
+      if (this.savedBrightness >= 0) {
+        brightness.setValue({ value: this.savedBrightness })
+        this.savedBrightness = -1
+      }
+    } catch (e) {}
+  },
+
+  // ==================== HYBRID SEQUENTIAL SYNC (DIRECT HP + CLOUD FALLBACK) ====================
+  startSync() {
+    if (this.syncing) return
+    this.buzz('short')
+    this.syncing = true
+    this.showBanner('Menghubungi HP...', 0)
+
+    if (this.activeLocalIp) {
+      this.fetchDirectManifest(this.activeLocalIp, true)
+    } else {
+      this.fetchCloudManifest()
+    }
+  },
+
+  fetchDirectManifest(ip, fallbackToCloud) {
+    const self = this
+    const url = 'http://' + ip + ':' + this.localPort + '/manifest'
+    fetch.fetch({
+      url: url,
+      method: 'GET',
+      responseType: 'text',
+      success: function(res) {
+        if (res && res.code >= 200 && res.code < 300) {
+          const manifest = parseJsonSafe(res.data)
+          if (manifest && manifest.items) {
+            self.activeLocalIp = ip
+            self.reconcileManifest(manifest, true)
+            return
+          }
+        }
+        if (fallbackToCloud) {
+          self.activeLocalIp = ''
+          self.fetchCloudManifest()
+        } else {
+          self.finishSyncError('Gagal baca HP')
+        }
+      },
+      fail: function() {
+        if (fallbackToCloud) {
+          self.activeLocalIp = ''
+          self.fetchCloudManifest()
+        } else {
+          self.finishSyncError('HP tidak merespons')
+        }
+      }
+    })
+  },
+
+  fetchCloudManifest() {
+    const self = this
+    this.showBanner('Mencari HP / Cloud...', 0)
+    fetch.fetch({
+      url: RELAY_URL,
+      method: 'GET',
+      responseType: 'text',
+      success: function(res) {
+        if (res && res.code >= 200 && res.code < 300) {
+          const manifest = parseJsonSafe(res.data)
+          if (manifest && manifest.items) {
+            if (manifest.port) self.localPort = Number(manifest.port)
+            // Try upgrading to Direct HP IP first (faster image transfers & zero DNS!)
+            if (manifest.ips && manifest.ips.length > 0) {
+              self.probeLocalIps(manifest.ips, 0, manifest)
+            } else {
+              self.reconcileManifest(manifest, false)
+            }
+            return
+          }
+          self.finishSyncError('Vault HP masih kosong')
+        } else {
+          self.finishSyncError('Cloud HTTP ' + (res ? res.code : '?'))
+        }
+      },
+      fail: function(err, code) {
+        self.finishSyncError('Offline (' + code + ') · Cek Notify')
+      }
+    })
+  },
+
+  probeLocalIps(ips, idx, cloudManifest) {
+    if (idx >= ips.length) {
+      // None of the local IPs responded; cleanly use cloud manifest + cloudUrls!
+      this.reconcileManifest(cloudManifest, false)
+      return
+    }
+    const self = this
+    const ip = String(ips[idx])
+    fetch.fetch({
+      url: 'http://' + ip + ':' + this.localPort + '/manifest',
+      method: 'GET',
+      responseType: 'text',
+      success: function(res) {
+        if (res && res.code >= 200 && res.code < 300) {
+          const directM = parseJsonSafe(res.data)
+          if (directM && directM.items) {
+            self.activeLocalIp = ip
+            self.reconcileManifest(directM, true)
+            return
+          }
+        }
+        self.probeLocalIps(ips, idx + 1, cloudManifest)
+      },
+      fail: function() {
+        self.probeLocalIps(ips, idx + 1, cloudManifest)
+      }
+    })
+  },
+
+  reconcileManifest(manifest, isDirect) {
+    const remoteItems = manifest.items || []
+    const localMap = {}
+    for (let i = 0; i < this.items.length; i++) {
+      localMap[this.items[i].id] = this.items[i]
+    }
+
+    // Build set of remote IDs to know which local files to delete
+    const remoteIds = {}
+    for (let i = 0; i < remoteItems.length; i++) {
+      if (remoteItems[i] && remoteItems[i].id) {
+        remoteIds[String(remoteItems[i].id)] = true
+      }
+    }
+
+    // Delete orphaned local files removed on phone!
+    for (let i = 0; i < this.items.length; i++) {
+      const old = this.items[i]
+      if (!remoteIds[old.id] && old.localUri) {
+        this.deleteLocalFileSafe(old.localUri)
+      }
+    }
+
+    // Prepare final ordered list & download queue (strictly sequential!)
+    const finalList = []
+    const dlQueue = []
+    for (let i = 0; i < remoteItems.length; i++) {
+      const r = remoteItems[i]
+      if (!r || !r.id) continue
+      const id = String(r.id)
+      const rev = Number(r.rev || 1)
+      const existing = localMap[id]
+      const entry = {
+        id: id,
+        title: String(r.title || 'QR / Foto'),
+        category: String(r.category || 'QRIS'),
+        isQr: r.isQr !== false,
+        rev: rev,
+        localUri: (existing && existing.rev === rev && existing.localUri) ? existing.localUri : '',
+        catColor: getCatColor(r.category)
+      }
+      finalList.push(entry)
+      if (!entry.localUri) {
+        // If rev changed, delete old version file cleanly
+        if (existing && existing.localUri) {
+          this.deleteLocalFileSafe(existing.localUri)
+        }
+        const imgUrl = isDirect
+          ? ('http://' + this.activeLocalIp + ':' + this.localPort + '/img/' + id + '.jpg?rev=' + rev)
+          : String(r.cloudUrl || '')
+        if (imgUrl) {
+          dlQueue.push({ entry: entry, url: imgUrl })
+        }
+      }
+    }
+
+    if (dlQueue.length === 0) {
+      this.items = finalList
+      this.saveLocalVault()
+      this.updateCurrentView()
+      this.syncing = false
+      this.buzz('short')
+      const via = isDirect ? 'Direct HP' : 'Cloud'
+      this.showBanner('Tersinkron (' + finalList.length + ' foto · ' + via + ')', 3500)
+      return
+    }
+
+    this.downloadNextInQueue(dlQueue, 0, finalList, isDirect)
+  },
+
+  downloadNextInQueue(queue, idx, finalList, isDirect) {
+    if (idx >= queue.length) {
+      // Filter out any item whose download failed completely
+      const valid = []
+      for (let i = 0; i < finalList.length; i++) {
+        if (finalList[i].localUri) valid.push(finalList[i])
+      }
+      this.items = valid
+      this.saveLocalVault()
+      this.updateCurrentView()
+      this.syncing = false
+      this.buzz('long')
+      const via = isDirect ? 'Direct HP' : 'Cloud'
+      this.showBanner('Selesai! ' + valid.length + ' foto offline (' + via + ')', 4000)
+      return
+    }
+
+    const self = this
+    const job = queue[idx]
+    this.showBanner('Unduh ' + (idx + 1) + '/' + queue.length + ': ' + job.entry.title, 0)
+    const fname = 'wv_' + job.entry.id + '_' + job.entry.rev + '.jpg'
+
+    try {
+      request.download({
+        url: job.url,
+        filename: fname,
+        success: function(dlRes) {
+          if (dlRes && dlRes.token) {
+            request.onDownloadComplete({
+              token: dlRes.token,
+              success: function(done) {
+                if (done && done.uri) {
+                  self.persistDownloadedFile(done.uri, fname, function(finalUri) {
+                    job.entry.localUri = finalUri
+                    self.downloadNextInQueue(queue, idx + 1, finalList, isDirect)
+                  })
+                } else {
+                  self.downloadNextInQueue(queue, idx + 1, finalList, isDirect)
+                }
+              },
+              fail: function() {
+                self.downloadNextInQueue(queue, idx + 1, finalList, isDirect)
+              }
+            })
+          } else {
+            self.downloadNextInQueue(queue, idx + 1, finalList, isDirect)
+          }
+        },
+        fail: function() {
+          self.downloadNextInQueue(queue, idx + 1, finalList, isDirect)
+        }
+      })
+    } catch (e) {
+      this.downloadNextInQueue(queue, idx + 1, finalList, isDirect)
+    }
+  },
+
+  // Move downloaded image to internal://files/ so it survives reboot & cache cleanup permanently!
+  persistDownloadedFile(srcUri, fname, cb) {
+    const dstUri = 'internal://files/' + fname
+    if (srcUri === dstUri) {
+      cb(dstUri)
+      return
+    }
+    try {
+      file.move({
+        srcUri: srcUri,
+        dstUri: dstUri,
+        success: function(uri) {
+          cb(uri || dstUri)
+        },
+        fail: function() {
+          // Fallback to original download URI if move isn't needed/supported
+          cb(srcUri)
+        }
+      })
+    } catch (e) {
+      cb(srcUri)
+    }
+  },
+
+  deleteLocalFileSafe(uri) {
+    try {
+      file.delete({ uri: uri })
+    } catch (e) {}
+  },
+
+  finishSyncError(msg) {
+    this.syncing = false
+    this.showBanner(msg, 4500)
+  }
+}
+</script>
+
+<style>
+.root {
+  width: 466px;
+  height: 466px;
+  background-color: #000000;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ==================== MAX-BRIGHT FULLSCREEN SCAN MODE ==================== */
+.scan-qr {
+  width: 466px;
+  height: 466px;
+  background-color: #ffffff;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.scan-photo {
+  width: 466px;
+  height: 466px;
+  background-color: #000000;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.scan-img {
+  width: 318px;
+  height: 318px;
+}
+
+.scan-hint-dark {
+  font-size: 16px;
+  font-weight: bold;
+  color: #334155;
+  margin-top: 8px;
+  lines: 1;
+  text-overflow: ellipsis;
+  width: 260px;
+  text-align: center;
+}
+
+.scan-hint-light {
+  font-size: 16px;
+  font-weight: bold;
+  color: #cbd5e1;
+  margin-top: 8px;
+  lines: 1;
+  text-overflow: ellipsis;
+  width: 260px;
+  text-align: center;
+}
+
+/* ==================== NORMAL VIEWER ==================== */
+.view {
+  width: 466px;
+  height: 466px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.view-inner {
+  width: 466px;
+  height: 466px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  padding-top: 20px;
+}
+
+.top-pill {
+  width: 274px;
+  height: 38px;
+  border-radius: 19px;
+  background-color: #151d2e;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 14px;
+  padding-right: 14px;
+}
+
+.top-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 5px;
+  margin-right: 8px;
+}
+
+.top-title {
+  width: 186px;
+  font-size: 18px;
+  font-weight: bold;
+  color: #ffffff;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.top-count {
+  font-size: 15px;
+  font-weight: bold;
+  color: #94a3b8;
+}
+
+.card-qr {
+  width: 298px;
+  height: 298px;
+  border-radius: 22px;
+  background-color: #ffffff;
+  margin-top: 10px;
+  align-items: center;
+  justify-content: center;
+}
+
+.card-photo {
+  width: 298px;
+  height: 298px;
+  border-radius: 22px;
+  background-color: #0f172a;
+  margin-top: 10px;
+  align-items: center;
+  justify-content: center;
+}
+
+.img-qr {
+  width: 286px;
+  height: 286px;
+  border-radius: 14px;
+}
+
+.img-photo {
+  width: 298px;
+  height: 298px;
+  border-radius: 22px;
+}
+
+.card-missing {
+  font-size: 20px;
+  color: #64748b;
+}
+
+.sync-mini {
+  width: 290px;
+  font-size: 14px;
+  font-weight: bold;
+  color: #38bdf8;
+  text-align: center;
+  lines: 1;
+  text-overflow: ellipsis;
+  margin-top: 4px;
+}
+
+.ctrl-row {
+  width: 300px;
+  height: 46px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+}
+
+.ctrl-nav {
+  width: 56px;
+  height: 42px;
+  border-radius: 21px;
+  background-color: #1a2234;
+  align-items: center;
+  justify-content: center;
+}
+
+.ctrl-nav-txt {
+  font-size: 20px;
+  font-weight: bold;
+  color: #e2e8f0;
+}
+
+.ctrl-mid {
+  width: 82px;
+  height: 42px;
+  border-radius: 21px;
+  background-color: #162438;
+  align-items: center;
+  justify-content: center;
+}
+
+.ctrl-mid-txt {
+  font-size: 15px;
+  font-weight: bold;
+  color: #93c5fd;
+}
+
+.ctrl-sync {
+  width: 82px;
+  height: 42px;
+  border-radius: 21px;
+  background-color: #0f3a2a;
+  align-items: center;
+  justify-content: center;
+}
+
+.ctrl-syncing {
+  width: 82px;
+  height: 42px;
+  border-radius: 21px;
+  background-color: #1e3a8a;
+  align-items: center;
+  justify-content: center;
+}
+
+.ctrl-sync-txt {
+  font-size: 15px;
+  font-weight: bold;
+  color: #34d399;
+}
+
+/* ==================== EMPTY SCREEN ==================== */
+.empty-screen {
+  width: 360px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.empty-logo {
+  width: 96px;
+  height: 96px;
+  margin-bottom: 10px;
+}
+
+.empty-title {
+  font-size: 28px;
+  font-weight: bold;
+  color: #ffffff;
+}
+
+.empty-desc {
+  width: 320px;
+  font-size: 18px;
+  color: #94a3b8;
+  text-align: center;
+  margin-top: 8px;
+  line-height: 24px;
+}
+
+.empty-status {
+  width: 310px;
+  font-size: 15px;
+  font-weight: bold;
+  color: #38bdf8;
+  text-align: center;
+  margin-top: 10px;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.btn-first-sync {
+  width: 240px;
+  height: 54px;
+  border-radius: 27px;
+  background-color: #10b981;
+  margin-top: 16px;
+  align-items: center;
+  justify-content: center;
+}
+
+.btn-first-sync-txt {
+  font-size: 20px;
+  font-weight: bold;
+  color: #022c22;
+}
+
+/* ==================== LIST VIEW ==================== */
+.list-view {
+  width: 466px;
+  height: 466px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  padding-top: 24px;
+}
+
+.list-header {
+  width: 320px;
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.list-title {
+  font-size: 20px;
+  font-weight: bold;
+  color: #38bdf8;
+}
+
+.list-sub {
+  width: 300px;
+  font-size: 14px;
+  color: #94a3b8;
+  text-align: center;
+  lines: 1;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+
+.item-list {
+  width: 368px;
+  height: 290px;
+}
+
+.list-row-wrap {
+  width: 368px;
+  height: 76px;
+  align-items: center;
+  justify-content: center;
+}
+
+.list-card {
+  width: 356px;
+  height: 66px;
+  border-radius: 20px;
+  background-color: #141c2c;
+  flex-direction: row;
+  align-items: center;
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+.cat-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 7px;
+  margin-right: 12px;
+}
+
+.list-text-col {
+  width: 268px;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.list-item-title {
+  font-size: 21px;
+  font-weight: bold;
+  color: #ffffff;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.list-item-meta {
+  font-size: 15px;
+  color: #94a3b8;
+  lines: 1;
+}
+
+.list-arrow {
+  font-size: 26px;
+  font-weight: bold;
+  color: #64748b;
+}
+
+.empty-box {
+  width: 320px;
+  height: 260px;
+  align-items: center;
+  justify-content: center;
+}
+
+.empty-sub {
+  font-size: 18px;
+  color: #94a3b8;
+  text-align: center;
+}
+
+.list-foot {
+  width: 280px;
+  height: 48px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+}
+
+.btn-sync-wide {
+  width: 132px;
+  height: 44px;
+  border-radius: 22px;
+  background-color: #10b981;
+  align-items: center;
+  justify-content: center;
+}
+
+.btn-sync-txt {
+  font-size: 16px;
+  font-weight: bold;
+  color: #022c22;
+}
+
+.btn-back {
+  width: 132px;
+  height: 44px;
+  border-radius: 22px;
+  background-color: #1e293b;
+  align-items: center;
+  justify-content: center;
+}
+
+.btn-back-txt {
+  font-size: 16px;
+  font-weight: bold;
+  color: #e2e8f0;
+}
+</style>

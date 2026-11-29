@@ -1,0 +1,9 @@
+{
+  "name": "watchvault-s4",
+  "version": "1.0.0",
+  "description": "Offline QRIS, Ticket QR & Photo Vault for Xiaomi Watch S4",
+  "scripts": {
+    "config": "node ../scripts/gen-config.js",
+    "build": "node ../scripts/gen-config.js && aiot build"
+  }
+}

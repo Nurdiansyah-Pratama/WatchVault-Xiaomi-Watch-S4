@@ -1,0 +1,13 @@
+.env
+watch-app/src/config.js
+android-app/src/com/watchvault/app/VaultConfig.java
+android-app/build/
+android-app/dist/
+watch-app/build/
+watch-app/dist/
+watch-app/node_modules/
+.temp_watch-app/
+*.apk
+*.rpk
+*.keystore
+*.idsig
