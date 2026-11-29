@@ -439,7 +439,7 @@ public final class VaultStore {
                 // Ensure any item missing cloudUrl gets uploaded for cloud fallback
                 List<VaultItem> snap = getItemsSnapshot();
                 for (VaultItem it : snap) {
-                    if (it.cloudUrl == null || it.cloudUrl.isEmpty()) {
+                    if (it.cloudUrl == null || it.cloudUrl.isEmpty() || it.cloudUrl.contains("catbox.moe")) {
                         byte[] bytes = getImageBytes(it.id);
                         if (bytes != null && bytes.length > 0) {
                             String url = uploadToLitterbox(bytes, it.id + ".jpg");
@@ -499,11 +499,7 @@ public final class VaultStore {
             String boundary = "----WatchVault" + System.currentTimeMillis();
             ByteArrayOutputStream body = new ByteArrayOutputStream();
             String head = "--" + boundary + "\r\n"
-                    + "Content-Disposition: form-data; name=\"reqtype\"\r\n\r\nfileupload\r\n"
-                    + "--" + boundary + "\r\n"
-                    + "Content-Disposition: form-data; name=\"time\"\r\n\r\n72h\r\n"
-                    + "--" + boundary + "\r\n"
-                    + "Content-Disposition: form-data; name=\"fileToUpload\"; filename=\"" + filename + "\"\r\n"
+                    + "Content-Disposition: form-data; name=\"files[]\"; filename=\"" + filename + "\"\r\n"
                     + "Content-Type: image/jpeg\r\n\r\n";
             String tail = "\r\n--" + boundary + "--\r\n";
             body.write(head.getBytes(StandardCharsets.UTF_8));

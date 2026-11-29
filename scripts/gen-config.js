@@ -51,7 +51,7 @@ const androidJava = `package com.watchvault.app;
 public final class VaultConfig {
     public static final String VAULT_TOPIC = ${JSON.stringify(vaultTopic)};
     public static final String RELAY_URL = ${JSON.stringify('https://textdb.dev/api/data/' + vaultTopic)};
-    public static final String CLOUD_UPLOAD_URL = "https://litterbox.catbox.moe/resources/internals/api.php";
+    public static final String CLOUD_UPLOAD_URL = "https://uguu.se/upload?output=text";
     public static final int PORT = ${port};
 }
 `
