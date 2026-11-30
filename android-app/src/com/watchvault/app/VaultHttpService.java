@@ -40,7 +40,13 @@ public class VaultHttpService extends Service {
         if (!running) {
             startHttpServer();
         }
-        return START_STICKY;
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onTimeout(int startId, int fgsType) {
+        Log.w(TAG, "FGS timeout reached, stopping gracefully");
+        stopSelf(startId);
     }
 
     @Override
@@ -77,10 +83,15 @@ public class VaultHttpService extends Service {
                 .setContentIntent(pi)
                 .build();
 
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(NOTIF_ID, notif);
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(NOTIF_ID, notif);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "startForeground skipped safely: " + t.getMessage());
+            stopSelf();
         }
     }
 
