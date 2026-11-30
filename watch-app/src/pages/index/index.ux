@@ -1,21 +1,7 @@
 <template>
   <div class="root">
-    <!-- ==================== MODE 1: MAX-BRIGHT FULLSCREEN QR / PHOTO SCAN + CROWN ZOOM ==================== -->
+    <!-- ==================== MODE 1: MAX-BRIGHT FULLSCREEN QR / PHOTO SCAN + ZOOM & 2D PAN ==================== -->
     <stack class="{{ curIsQr ? 'scan-qr' : 'scan-photo' }}" if="{{ mode === 'scan' }}">
-      <!-- Focused Crown Zoom Driver (invisible 12px edge track: rotate crown = Zoom In / Out!) -->
-      <scroll
-        id="scanZoomDriver"
-        class="crown-driver"
-        scroll-y="true"
-        bounces="false"
-        focusable="true"
-        autofocus="true"
-        onscroll="onCrownZoomScroll"
-        onkey="onCrownZoomKey"
-      >
-        <div class="crown-track"></div>
-      </scroll>
-
       <!-- 2D Pannable & Zoomable Fullscreen Image -->
       <scroll
         id="scanPan"
@@ -23,7 +9,6 @@
         scroll-x="true"
         scroll-y="true"
         bounces="false"
-        ontouchend="refocusZoomCrown"
       >
         <div
           class="scan-stage"
@@ -55,23 +40,14 @@
       </div>
     </stack>
 
-    <!-- ==================== MODE 2: LIST / MENU DAFTAR (CROWN SCROLL!) ==================== -->
+    <!-- ==================== MODE 2: LIST / MENU DAFTAR ==================== -->
     <div class="list-view" if="{{ mode === 'list' }}">
       <div class="list-header">
         <text class="list-title">WATCHVAULT ({{ items.length }})</text>
         <text class="list-sub">{{ syncStatus }}</text>
       </div>
 
-      <list
-        id="vaultList"
-        class="item-list"
-        if="{{ items.length > 0 }}"
-        bounces="true"
-        focusable="true"
-        autofocus="true"
-        onscroll="onListScroll"
-        onkey="onListCrownKey"
-      >
+      <list class="item-list" bounces="true" if="{{ items.length > 0 }}">
         <list-item type="card" class="list-row-wrap" for="{{ (idx, it) in items }}">
           <div class="list-card" onclick="openIndex(idx)">
             <div class="cat-dot" style="background-color: {{ it.catColor }};"></div>
@@ -98,85 +74,42 @@
       </div>
     </div>
 
-    <!-- ==================== MODE 3: NORMAL VIEWER (CROWN ZOOM!) / EMPTY HOME ==================== -->
+    <!-- ==================== MODE 3: NORMAL VIEWER / EMPTY HOME ==================== -->
     <div class="view" if="{{ mode === 'view' }}">
       <!-- When Vault has items -->
-      <stack class="view-stack" if="{{ items.length > 0 }}">
-        <!-- Focused Crown Zoom Driver for View Mode -->
-        <scroll
-          id="viewZoomDriver"
-          class="crown-driver"
-          scroll-y="true"
-          bounces="false"
-          focusable="true"
-          autofocus="true"
-          onscroll="onCrownZoomScroll"
-          onkey="onCrownZoomKey"
-        >
-          <div class="crown-track"></div>
-        </scroll>
+      <div class="view-inner" if="{{ items.length > 0 }}">
+        <!-- Top Pill: Category + Title + Counter -->
+        <div class="top-pill" onclick="openList">
+          <div class="top-dot" style="background-color: {{ curCatColor }};"></div>
+          <text class="top-title">{{ curTitle }}</text>
+          <text class="top-count">{{ curIndex + 1 }}/{{ items.length }}</text>
+        </div>
 
-        <div class="view-inner">
-          <!-- Top Pill: Category + Title + Counter -->
-          <div class="top-pill" onclick="openList">
-            <div class="top-dot" style="background-color: {{ curCatColor }};"></div>
-            <text class="top-title">{{ curTitle }}</text>
-            <text class="top-count">{{ curIndex + 1 }}/{{ items.length }}</text>
+        <!-- Center Crisp 298x298 QR / Photo Card (Tap for Fullscreen Zoom & Max-Bright Scan!) -->
+        <div class="{{ curIsQr ? 'card-qr' : 'card-photo' }}" onclick="enterScanMode">
+          <image class="{{ curIsQr ? 'img-qr' : 'img-photo' }}" src="{{ curImgSrc }}" if="{{ curImgSrc }}"></image>
+          <text class="card-missing" if="{{ !curImgSrc }}">Memuat...</text>
+        </div>
+
+        <!-- Sync banner overlay if currently syncing -->
+        <text class="sync-mini" if="{{ syncing || syncBanner }}">{{ syncStatus }}</text>
+
+        <!-- Bottom Controls: PREV | LIST | SYNC | NEXT -->
+        <div class="ctrl-row">
+          <div class="ctrl-nav" onclick="prevItem">
+            <text class="ctrl-nav-txt">◀</text>
           </div>
-
-          <!-- Center Crisp 298x298 QR / Photo Card with Crown Zoom & Pan -->
-          <stack class="{{ curIsQr ? 'card-qr' : 'card-photo' }}">
-            <scroll
-              id="viewPan"
-              class="card-pan"
-              scroll-x="true"
-              scroll-y="true"
-              bounces="false"
-              ontouchend="refocusZoomCrown"
-            >
-              <div
-                class="pan-stage"
-                style="width: {{ viewStageSize }}px; height: {{ viewStageSize }}px;"
-                onclick="onViewCardTap"
-              >
-                <image
-                  class="{{ curIsQr ? 'img-qr-dyn' : 'img-photo-dyn' }}"
-                  src="{{ curImgSrc }}"
-                  style="width: {{ viewImgSize }}px; height: {{ viewImgSize }}px;"
-                  if="{{ curImgSrc }}"
-                ></image>
-                <text class="card-missing" if="{{ !curImgSrc }}">Memuat...</text>
-              </div>
-            </scroll>
-
-            <!-- Compact Zoom HUD Pill (positioned at bottom edge, does NOT block card touch/pan!) -->
-            <div class="view-zoom-hud" if="{{ zoomPercent !== 100 || showZoomHud }}">
-              <div class="hud-btn" onclick="zoomOutStep"><text class="hud-txt">−</text></div>
-              <div class="hud-pct" onclick="resetZoom"><text class="hud-pct-txt">{{ zoomPercent }}%</text></div>
-              <div class="hud-btn" onclick="zoomInStep"><text class="hud-txt">+</text></div>
-            </div>
-          </stack>
-
-          <!-- Sync banner overlay if currently syncing -->
-          <text class="sync-mini" if="{{ syncing || syncBanner }}">{{ syncStatus }}</text>
-
-          <!-- Bottom Controls: PREV | LIST | SYNC | NEXT -->
-          <div class="ctrl-row">
-            <div class="ctrl-nav" onclick="prevItem">
-              <text class="ctrl-nav-txt">◀</text>
-            </div>
-            <div class="ctrl-mid" onclick="openList">
-              <text class="ctrl-mid-txt">LIST</text>
-            </div>
-            <div class="{{ syncing ? 'ctrl-syncing' : 'ctrl-sync' }}" onclick="startSync">
-              <text class="ctrl-sync-txt">{{ syncing ? '...' : 'SYNC' }}</text>
-            </div>
-            <div class="ctrl-nav" onclick="nextItem">
-              <text class="ctrl-nav-txt">▶</text>
-            </div>
+          <div class="ctrl-mid" onclick="openList">
+            <text class="ctrl-mid-txt">LIST</text>
+          </div>
+          <div class="{{ syncing ? 'ctrl-syncing' : 'ctrl-sync' }}" onclick="startSync">
+            <text class="ctrl-sync-txt">{{ syncing ? '...' : 'SYNC' }}</text>
+          </div>
+          <div class="ctrl-nav" onclick="nextItem">
+            <text class="ctrl-nav-txt">▶</text>
           </div>
         </div>
-      </stack>
+      </div>
 
       <!-- Empty Vault Onboarding Screen -->
       <div class="empty-screen" if="{{ items.length === 0 }}">
@@ -204,8 +137,6 @@ import { RELAY_URL, LOCAL_PORT } from '../../config'
 const STORAGE_KEY = 'watchvault_meta_v1'
 const ZOOM_MIN = 0.60
 const ZOOM_MAX = 2.20
-const ZOOM_TRACK_RANGE = 800 // 980px track - 180px viewport
-const VIEW_CARD_SIZE = 298
 const SCAN_BASE_SIZE = 318
 
 function getCatColor(cat) {
@@ -238,35 +169,19 @@ export default {
     activeLocalIp: '',
     localPort: LOCAL_PORT || 18766,
     syncing: false,
-    syncStatus: 'Putar crown: Zoom · Tap: Mode Scan',
+    syncStatus: 'Siap offline · Tap gambar utk Zoom & Scan',
     syncBanner: false,
     bannerTimer: null,
     savedBrightness: -1,
-    // Crown Zoom State
+    // Fullscreen Scan Zoom & 2D Pan State
     zoomScale: 1.0,
     zoomPercent: 100,
-    viewImgSize: 286,
-    viewStageSize: 298,
     scanImgSize: 318,
-    scanStageSize: 466,
-    showZoomHud: false,
-    zoomHudTimer: null,
-    syncingZoomDriver: false,
-    lastCrownScrollTs: 0,
-    lastListScrollTs: 0
+    scanStageSize: 466
   },
 
   onInit() {
     this.loadLocalVault()
-  },
-
-  onReady() {
-    this.applyZoomScale(1.0, true, false)
-    this.focusActiveCrownTarget()
-  },
-
-  onShow() {
-    this.focusActiveCrownTarget()
   },
 
   onBackPress() {
@@ -292,197 +207,54 @@ export default {
       clearTimeout(this.bannerTimer)
       this.bannerTimer = null
     }
-    if (this.zoomHudTimer) {
-      clearTimeout(this.zoomHudTimer)
-      this.zoomHudTimer = null
-    }
     this.restoreBrightness()
   },
 
-  // ==================== CROWN FOCUS + ZOOM IN/OUT ENGINE ====================
-  getZoomDriverId() {
-    if (this.mode === 'scan') return 'scanZoomDriver'
-    if (this.mode === 'view' && this.items.length > 0) return 'viewZoomDriver'
-    return ''
-  },
-
-  focusActiveCrownTarget() {
-    const self = this
-    setTimeout(function() {
-      let id = ''
-      if (self.mode === 'list' && self.items.length > 0) {
-        id = 'vaultList'
-      } else {
-        id = self.getZoomDriverId()
-      }
-      if (!id) return
-      try {
-        const el = self.$element(id)
-        if (el && typeof el.focus === 'function') {
-          el.focus({ focus: true })
-        }
-      } catch (e) {}
-    }, 90)
-  },
-
-  refocusZoomCrown() {
-    this.focusActiveCrownTarget()
-  },
-
-  syncZoomDriverScroll(scale) {
-    const id = this.getZoomDriverId()
-    if (!id) return
-    const clamped = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, scale))
-    const targetTop = Math.round(((clamped - ZOOM_MIN) / (ZOOM_MAX - ZOOM_MIN)) * ZOOM_TRACK_RANGE)
-    const self = this
-    this.syncingZoomDriver = true
-    setTimeout(function() {
-      try {
-        const el = self.$element(id)
-        if (el && typeof el.scrollTo === 'function') {
-          el.scrollTo({ top: targetTop, left: 0, behavior: 'instant' })
-        }
-        if (el && typeof el.focus === 'function') {
-          el.focus({ focus: true })
-        }
-      } catch (e) {}
-      setTimeout(function() {
-        self.syncingZoomDriver = false
-      }, 150)
-    }, 70)
-  },
-
-  applyZoomScale(rawScale, syncDriver, flashHud) {
+  // ==================== FULLSCREEN ZOOM IN/OUT & 2D PAN ====================
+  applyZoomScale(rawScale) {
     const clamped = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, rawScale))
-    const rounded = Math.round(clamped * 50) / 50 // smooth 2% increments
+    const rounded = Math.round(clamped * 20) / 20
     const pct = Math.round(rounded * 100)
-    const viewBase = this.curIsQr ? 286 : 298
-    const vImg = Math.round(viewBase * rounded)
     const sImg = Math.round(SCAN_BASE_SIZE * rounded)
 
-    const prevZoom = this.zoomScale
     this.zoomScale = rounded
     this.zoomPercent = pct
-    this.viewImgSize = vImg
-    this.viewStageSize = Math.max(VIEW_CARD_SIZE, vImg)
     this.scanImgSize = sImg
     this.scanStageSize = Math.max(466, sImg)
 
-    // Center pan viewport cleanly when zooming in/out
-    if (vImg > VIEW_CARD_SIZE && this.mode === 'view') {
-      const off = Math.round((vImg - VIEW_CARD_SIZE) / 2)
-      try {
-        const pan = this.$element('viewPan')
-        if (pan && typeof pan.scrollTo === 'function' && Math.abs(rounded - prevZoom) >= 0.08) {
-          pan.scrollTo({ left: off, top: off, behavior: 'instant' })
-        }
-      } catch (e) {}
-    } else if (sImg > 466 && this.mode === 'scan') {
+    if (sImg > 466 && this.mode === 'scan') {
       const offS = Math.round((sImg - 466) / 2)
-      try {
-        const panS = this.$element('scanPan')
-        if (panS && typeof panS.scrollTo === 'function' && Math.abs(rounded - prevZoom) >= 0.08) {
-          panS.scrollTo({ left: offS, top: offS, behavior: 'instant' })
-        }
-      } catch (e) {}
-    }
-
-    if (flashHud) {
-      this.showZoomHud = true
-      if (this.zoomHudTimer) clearTimeout(this.zoomHudTimer)
       const self = this
-      this.zoomHudTimer = setTimeout(function() {
-        self.showZoomHud = false
-        self.zoomHudTimer = null
-      }, 2200)
-    }
-
-    if (syncDriver) {
-      this.syncZoomDriverScroll(rounded)
-    }
-  },
-
-  onCrownZoomScroll(evt) {
-    this.lastCrownScrollTs = Date.now()
-    if (this.syncingZoomDriver || !evt) return
-    const sy = typeof evt.scrollY === 'number' ? evt.scrollY : 200
-    const ratio = Math.max(0, Math.min(1, sy / ZOOM_TRACK_RANGE))
-    const nextScale = ZOOM_MIN + ratio * (ZOOM_MAX - ZOOM_MIN)
-    if (Math.abs(nextScale - this.zoomScale) >= 0.02) {
-      const crossedOne = (this.zoomScale < 1.0 && nextScale >= 1.0) || (this.zoomScale > 1.0 && nextScale <= 1.0)
-      this.applyZoomScale(nextScale, false, true)
-      if (crossedOne) this.buzz('short')
-    }
-  },
-
-  onCrownZoomKey(evt) {
-    if (!evt) return
-    if (typeof evt.action === 'number' && evt.action === 1) return
-    if (Date.now() - this.lastCrownScrollTs < 120) return
-    const code = typeof evt.code !== 'undefined' ? evt.code : evt.keyCode
-    const dir = evt.direction || ''
-    if (code === 19 || code === 24 || code === 103 || code === 'up' || code === 'ArrowUp' || dir === 'up' || (typeof evt.delta === 'number' && evt.delta < 0)) {
-      this.zoomOutStep()
-    } else if (code === 20 || code === 25 || code === 108 || code === 'down' || code === 'ArrowDown' || dir === 'down' || (typeof evt.delta === 'number' && evt.delta > 0)) {
-      this.zoomInStep()
+      setTimeout(function() {
+        try {
+          const panS = self.$element('scanPan')
+          if (panS && typeof panS.scrollTo === 'function') {
+            panS.scrollTo({ left: offS, top: offS, behavior: 'instant' })
+          }
+        } catch (e) {}
+      }, 40)
     }
   },
 
   zoomInStep() {
     this.buzz('short')
-    this.applyZoomScale(this.zoomScale + 0.20, true, true)
+    this.applyZoomScale(this.zoomScale + 0.20)
   },
 
   zoomOutStep() {
     this.buzz('short')
-    this.applyZoomScale(this.zoomScale - 0.20, true, true)
+    this.applyZoomScale(this.zoomScale - 0.20)
   },
 
   resetZoom() {
     this.buzz('short')
-    this.applyZoomScale(1.0, true, true)
-  },
-
-  onViewCardTap() {
-    if (this.zoomPercent !== 100) {
-      // If zoomed in view mode, tap resets or opens scan; open scan keeps zoom!
-      this.enterScanMode()
-      return
-    }
-    this.enterScanMode()
+    this.applyZoomScale(1.0)
   },
 
   onScanImageTap() {
     if (this.zoomPercent === 100) {
       this.exitScanMode()
-    } else {
-      this.refocusZoomCrown()
     }
-  },
-
-  onListScroll() {
-    this.lastListScrollTs = Date.now()
-  },
-
-  onListCrownKey(evt) {
-    if (!evt) return
-    if (typeof evt.action === 'number' && evt.action === 1) return
-    if (Date.now() - this.lastListScrollTs < 120) return
-    const code = typeof evt.code !== 'undefined' ? evt.code : evt.keyCode
-    const dir = evt.direction || ''
-    let step = 0
-    if (code === 19 || code === 24 || code === 103 || code === 'up' || code === 'ArrowUp' || dir === 'up' || (typeof evt.delta === 'number' && evt.delta < 0)) {
-      step = -90
-    } else if (code === 20 || code === 25 || code === 108 || code === 'down' || code === 'ArrowDown' || dir === 'down' || (typeof evt.delta === 'number' && evt.delta > 0)) {
-      step = 90
-    }
-    if (!step) return
-    try {
-      const el = this.$element('vaultList')
-      if (el && typeof el.scrollBy === 'function') {
-        el.scrollBy({ top: step, behavior: 'smooth' })
-      }
-    } catch (e) {}
   },
 
   buzz(m) {
@@ -578,7 +350,7 @@ export default {
     this.curImgSrc = cur.localUri
     this.curIsQr = !!cur.isQr
     this.curCatColor = cur.catColor || getCatColor(cur.category)
-    this.applyZoomScale(1.0, true, false)
+    this.applyZoomScale(1.0)
   },
 
   prevItem() {
@@ -586,7 +358,6 @@ export default {
     this.buzz('short')
     this.curIndex = (this.curIndex - 1 + this.items.length) % this.items.length
     this.updateCurrentView()
-    this.focusActiveCrownTarget()
   },
 
   nextItem() {
@@ -594,20 +365,16 @@ export default {
     this.buzz('short')
     this.curIndex = (this.curIndex + 1) % this.items.length
     this.updateCurrentView()
-    this.focusActiveCrownTarget()
   },
 
   openList() {
     this.buzz('short')
     this.mode = 'list'
-    this.focusActiveCrownTarget()
   },
 
   backToView() {
     this.buzz('short')
     this.mode = 'view'
-    this.applyZoomScale(this.zoomScale, true, false)
-    this.focusActiveCrownTarget()
   },
 
   openIndex(idx) {
@@ -615,15 +382,13 @@ export default {
     this.curIndex = idx
     this.mode = 'view'
     this.updateCurrentView()
-    this.focusActiveCrownTarget()
   },
 
   enterScanMode() {
     if (!this.curImgSrc) return
     this.buzz('short')
     this.mode = 'scan'
-    this.applyZoomScale(this.zoomScale, true, false)
-    this.focusActiveCrownTarget()
+    this.applyZoomScale(1.0)
     const self = this
     try {
       brightness.getValue({
@@ -650,8 +415,7 @@ export default {
     this.buzz('short')
     this.mode = 'view'
     this.restoreBrightness()
-    this.applyZoomScale(this.zoomScale, true, false)
-    this.focusActiveCrownTarget()
+    this.applyZoomScale(1.0)
   },
 
   restoreBrightness() {
@@ -926,18 +690,6 @@ export default {
   justify-content: center;
 }
 
-/* ==================== CROWN ZOOM DRIVER (HIDDEN EDGE TRACK) ==================== */
-.crown-driver {
-  width: 12px;
-  height: 180px;
-  opacity: 0.01;
-}
-
-.crown-track {
-  width: 12px;
-  height: 980px;
-}
-
 /* ==================== MAX-BRIGHT FULLSCREEN SCAN MODE + ZOOM ==================== */
 .scan-qr {
   width: 466px;
@@ -954,9 +706,11 @@ export default {
 .scan-pan {
   width: 466px;
   height: 466px;
+  flex-direction: column;
 }
 
 .scan-stage {
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
 }
@@ -1103,6 +857,8 @@ export default {
   border-radius: 22px;
   background-color: #ffffff;
   margin-top: 10px;
+  align-items: center;
+  justify-content: center;
 }
 
 .card-photo {
@@ -1111,70 +867,20 @@ export default {
   border-radius: 22px;
   background-color: #0f172a;
   margin-top: 10px;
+  align-items: center;
+  justify-content: center;
 }
 
-.card-pan {
+.img-qr {
+  width: 286px;
+  height: 286px;
+  border-radius: 14px;
+}
+
+.img-photo {
   width: 298px;
   height: 298px;
   border-radius: 22px;
-}
-
-.pan-stage {
-  align-items: center;
-  justify-content: center;
-}
-
-.img-qr-dyn {
-  border-radius: 14px;
-}
-
-.img-photo-dyn {
-  border-radius: 18px;
-}
-
-.view-zoom-hud {
-  position: absolute;
-  left: 61px;
-  top: 254px;
-  width: 176px;
-  height: 36px;
-  border-radius: 18px;
-  background-color: rgba(15, 23, 42, 0.88);
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  padding-left: 6px;
-  padding-right: 6px;
-}
-
-.hud-btn {
-  width: 38px;
-  height: 28px;
-  border-radius: 14px;
-  background-color: #334155;
-  align-items: center;
-  justify-content: center;
-}
-
-.hud-txt {
-  font-size: 19px;
-  font-weight: bold;
-  color: #ffffff;
-}
-
-.hud-pct {
-  width: 72px;
-  height: 28px;
-  border-radius: 14px;
-  background-color: #0f172a;
-  align-items: center;
-  justify-content: center;
-}
-
-.hud-pct-txt {
-  font-size: 14px;
-  font-weight: bold;
-  color: #38bdf8;
 }
 
 .card-missing {
